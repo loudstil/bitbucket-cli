@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 
 	"github.com/loudstil/bb/pkg/api/httpclient"
 )
@@ -17,13 +18,13 @@ type VerifiedUser struct {
 // It returns the authenticated user's identity so the caller can display it.
 //
 // Cloud:       GET https://api.bitbucket.org/2.0/user          (Basic auth: email:token)
-// Data Center: GET <baseURL>/rest/api/1.0/profile/recent/repos  (Bearer token / PAT)
+// Data Center: GET <baseURL>/rest/api/1.0/profile/recent/repos  (Bearer token, falling back to Basic username:token)
 func VerifyCredentials(providerType ProviderType, baseURL, email, token string) (*VerifiedUser, error) {
 	switch providerType {
 	case ProviderCloud:
 		return verifyCloud(email, token)
 	case ProviderDataCenter:
-		return verifyDC(baseURL, token)
+		return verifyDC(baseURL, email, token)
 	default:
 		return nil, fmt.Errorf("verify: unknown provider type %q", providerType)
 	}
@@ -61,15 +62,16 @@ func verifyCloud(email, token string) (*VerifiedUser, error) {
 // verifyDC calls a lightweight authenticated endpoint on a Data Center instance.
 // /rest/api/1.0/profile/recent/repos returns 401 for invalid tokens and a
 // (possibly empty) list for valid ones, making it a reliable auth probe.
-func verifyDC(baseURL, token string) (*VerifiedUser, error) {
+func verifyDC(baseURL, username, token string) (*VerifiedUser, error) {
 	endpoint := baseURL + "/rest/api/1.0/profile/recent/repos?limit=1"
-	resp, err := httpclient.DoBearerGet(endpoint, token)
+	auth := httpclient.NewDCAuth(username, token)
+	resp, err := auth.Do(http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("verify datacenter: %w", err)
 	}
 	defer resp.Body.Close()
 
-	if err := httpclient.CheckStatus(resp); err != nil {
+	if err := auth.CheckStatus(resp); err != nil {
 		return nil, fmt.Errorf("verify datacenter: %w", err)
 	}
 
