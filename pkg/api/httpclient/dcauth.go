@@ -42,11 +42,16 @@ func (a *DCAuth) Do(method, url string, body []byte) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusUnauthorized || a.Username == "" {
+	if resp.StatusCode != http.StatusUnauthorized {
+		return resp, nil
+	}
+	if a.Username == "" {
+		logf("Bearer token rejected (401); no username saved, so not trying Basic auth")
 		return resp, nil
 	}
 
 	// Bearer was rejected: discard that response and retry with Basic Auth.
+	logf("Bearer token rejected (401); retrying with Basic auth as %q", a.Username)
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 
@@ -57,6 +62,9 @@ func (a *DCAuth) Do(method, url string, body []byte) (*http.Response, error) {
 	a.triedBoth = true
 	if resp.StatusCode != http.StatusUnauthorized {
 		a.useBasic = true
+		logf("Basic auth accepted; using it for the rest of this command")
+	} else {
+		logf("Basic auth also rejected (401)")
 	}
 	return resp, nil
 }

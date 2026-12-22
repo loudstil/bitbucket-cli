@@ -8,7 +8,10 @@ import (
 	"github.com/loudstil/bb/cmd/pr"
 	"github.com/loudstil/bb/cmd/repo"
 	"github.com/loudstil/bb/internal/config"
+	"github.com/loudstil/bb/pkg/api/httpclient"
 )
+
+var verbose bool
 
 var rootCmd = &cobra.Command{
 	Use:   "bb",
@@ -27,6 +30,8 @@ Then explore repositories and pull requests:
 
 func init() {
 	cobra.OnInitialize(initConfig)
+	rootCmd.PersistentFlags().BoolVar(&verbose, "verbose", false,
+		"Print each HTTP request and response to stderr (auth method, redirects, status, error body); secrets are never printed")
 	rootCmd.AddCommand(auth.NewAuthCmd())
 	rootCmd.AddCommand(repo.NewRepoCmd())
 	rootCmd.AddCommand(pr.NewPrCmd())
@@ -41,6 +46,9 @@ func Execute() {
 }
 
 func initConfig() {
+	if verbose {
+		httpclient.SetVerbose(os.Stderr)
+	}
 	if err := config.Init(); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
