@@ -13,8 +13,14 @@ import (
 
 var verbose bool
 
+// version is set at build time by the release workflow:
+//
+//	go build -ldflags "-X github.com/loudstil/bb/cmd.version=1.2.3"
+var version = "dev"
+
 var rootCmd = &cobra.Command{
-	Use:   "bb",
+	Use:     "bb",
+	Version: version,
 	Short: "Bitbucket CLI – interact with Cloud and Data Center from your terminal",
 	Long: `bb is a unified CLI for Bitbucket Cloud and Bitbucket Data Center.
 

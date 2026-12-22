@@ -1,6 +1,23 @@
 name: Release
 
+# Two ways to release:
+#   1. Actions tab → Release → Run workflow (on main), choose patch/minor/major
+#      or type an exact version. The workflow picks the tag, builds, creates
+#      the tag on the commit it built and publishes the GitHub release.
+#   2. Push a tag yourself: git tag v1.2.3 && git push origin v1.2.3
+
 on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version part to bump from the latest vX.Y.Z tag
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: Exact version instead of a bump (e.g. 1.4.0) – optional
+        type: string
+        required: false
   push:
     tags:
       - 'v*.*.*'
@@ -8,23 +25,94 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  version:
+    name: Determine version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: tag
+        name: Compute tag
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BUMP: ${{ inputs.bump }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT" = "push" ]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            if [ "$REF" != "refs/heads/main" ]; then
+              echo "::error::Run releases from main (this run is on $REF)."
+              exit 1
+            fi
+
+            if [ -n "$VERSION" ]; then
+              tag="v${VERSION#v}"
+            else
+              latest=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)
+              latest="${latest:-v0.0.0}"
+              IFS=. read -r major minor patch <<< "${latest#v}"
+              case "$BUMP" in
+                major) major=$((major + 1)); minor=0; patch=0 ;;
+                minor) minor=$((minor + 1)); patch=0 ;;
+                *)     patch=$((patch + 1)) ;;
+              esac
+              tag="v${major}.${minor}.${patch}"
+              echo "Latest tag: $latest → $tag ($BUMP)"
+            fi
+
+            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              echo "::error::Tag $tag already exists."
+              exit 1
+            fi
+          fi
+
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$tag' is not a valid version tag (expected vX.Y.Z)."
+            exit 1
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "### Releasing $tag" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - run: go vet ./...
+      - run: go test ./...
+
   build:
     name: Build (${{ matrix.os }}/${{ matrix.arch }})
+    needs: [version, test]
     runs-on: ubuntu-latest
     strategy:
       matrix:
         include:
-          - os: linux
-            arch: amd64
-          - os: linux
-            arch: arm64
-          - os: darwin
-            arch: amd64
-          - os: darwin
-            arch: arm64
-          - os: windows
-            arch: amd64
+          - { os: linux,   arch: amd64 }
+          - { os: linux,   arch: arm64 }
+          - { os: darwin,  arch: amd64 }
+          - { os: darwin,  arch: arm64 }
+          - { os: windows, arch: amd64 }
+          - { os: windows, arch: arm64 }
 
     steps:
       - uses: actions/checkout@v4
@@ -37,30 +125,43 @@ jobs:
         env:
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '0'
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
-          BINARY=bb-${{ matrix.os }}-${{ matrix.arch }}
-          [ "${{ matrix.os }}" = "windows" ] && BINARY="${BINARY}.exe"
-          go build -ldflags="-s -w" -o "${BINARY}" .
+          BINARY="bb-${GOOS}-${GOARCH}"
+          [ "$GOOS" = "windows" ] && BINARY="${BINARY}.exe"
+          go build -trimpath \
+            -ldflags="-s -w -X github.com/loudstil/bb/cmd.version=${TAG#v}" \
+            -o "dist/${BINARY}" .
 
       - uses: actions/upload-artifact@v4
         with:
           name: bb-${{ matrix.os }}-${{ matrix.arch }}
-          path: bb-${{ matrix.os }}-${{ matrix.arch }}*
+          path: dist/*
           if-no-files-found: error
 
   release:
-    name: Create Release
-    needs: build
+    name: Publish release
+    needs: [version, build]
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          path: dist
           merge-multiple: true
 
-      - name: Create GitHub Release
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum bb-* > SHA256SUMS && cat SHA256SUMS
+
+      # For a manual run this also creates the tag, on the commit that was built.
+      - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.version.outputs.tag }}
+          files: dist/*
           generate_release_notes: true
+          fail_on_unmatched_files: true
